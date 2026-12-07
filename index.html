@@ -1280,6 +1280,8 @@ const CFG = { name:'LINKBOT', memoNS:'LINK', chassis:'sink-leaderboard',
 /* ---- RULES (the researched table — see the BRIEF) ------------------------- */
 const RUN = { w:600, h:780, top:64, boardTop:118, boardBot:690 };
 const CLEAR_MS = 5000;     // the beat after a board (tap to skip)
+const STOP_MS = 9000;      // …and after a wired board that is not the last, long enough for a child to choose FINISH HERE
+                           // (Founder 2026-12-07 "Yes, build it": a run is 25 min of clocks and 0 of 2 phone players finished)
 const BOARD_PTS = 250;     // x the board's number, for filling it
 const PERFECT_PTS = 100;   // x the board's number, when every wire was drawn in ONE go
 /* + 1 point for every whole second left on the board's clock */
@@ -1398,7 +1400,7 @@ function newRun(){
   const picks=[]; for (let k=0;k<LEVELS.length;k++) picks.push(Math.floor(r()*BOARDS[k].length));
   return { phase:'play', beat:'', beatT:0, dealt:false, level:0, seed, picks,
     n:0, plug:null, sol:null, colours:0, paths:[], conn:[], drawing:-1, lastColour:-1, boardMoves:0,
-    boardLeft:LEVELS[0].ms, timeMs:0, score:0, moves:0, boards:0, perfect:0, results:[],
+    boardLeft:LEVELS[0].ms, timeMs:0, score:0, moves:0, boards:0, perfect:0, results:[], stopped:false,
     msg:'', msgT:0, showAll:false, won:false, lives:1 };
 }
 function prepareBoard(s){
@@ -1458,6 +1460,10 @@ function release(s){
 function clearBoard(s){ if (!onBoard(s)) return { ok:false };
   s.paths=s.paths.map(()=>[]); s.conn=s.conn.map(()=>false); s.drawing=-1; s.lastColour=-1; s.boardMoves=0; return { ok:true }; }
 function next(s){ if (s.phase==='play' && s.beat==='clear'){ s.beatT=0; return { ok:true }; } return { ok:false }; }
+/* FINISH HERE: after a WIRED board that is not the last, the player may end the run with what they have. The score is
+   exactly what it was (stopping only ever scores less than going on), the clocks and boards are unchanged. */
+function canStop(s){ return s.phase==='play' && s.beat==='clear' && !!s.advance && s.level<LEVELS.length-1 && !s.stopped; }
+function stop(s){ if (!canStop(s)) return { ok:false }; s.stopped=true; s.advance=false; s.beatT=0; return { ok:true }; }
 
 /* ---- BOARD END: filled goes on; the clock ends the run ---- */
 function boardBonus(level, perfect, secs){ return BOARD_PTS*(level+1) + (perfect ? PERFECT_PTS*(level+1) : 0) + secs; }
@@ -1466,7 +1472,7 @@ function endBoard(s, cleared, why){
   if (cleared){ secs=Math.floor(s.boardLeft/1000); bonus=boardBonus(s.level, perfect, secs); s.score+=bonus; s.boards++; if (perfect) s.perfect++; }
   else s.showAll=true;
   s.results.push({ level:s.level, cleared, why, bonus, secs, perfect, moves:s.boardMoves, colours:s.colours });
-  s.drawing=-1; s.advance=cleared; s.beat='clear'; s.beatT=CLEAR_MS;
+  s.drawing=-1; s.advance=cleared; s.beat='clear'; s.beatT = cleared && s.level<LEVELS.length-1 ? STOP_MS : CLEAR_MS;
 }
 function stepGame(s, dtMs){
   const ev = {};
@@ -1491,7 +1497,7 @@ function stepGame(s, dtMs){
 const HEADLESS = (typeof document === 'undefined');
 if(HEADLESS){
   module.exports = { CFG, RUN, LEVELS, BOARDS, CLEAR_MS, BOARD_PTS, PERFECT_PTS,
-    newRun, stepGame, grab, drag, release, clearBoard, next, parseBoard, owners, complete, filled, linked, boardBonus, geom, rng32 };
+    newRun, stepGame, grab, drag, release, clearBoard, next, canStop, stop, STOP_MS, parseBoard, owners, complete, filled, linked, boardBonus, geom, rng32 };
 }
 
 /* ======================= DOM / RENDER / INPUT (browser) =================== */
@@ -1543,10 +1549,12 @@ if(!HEADLESS){
   function pad(n,w){ return String(n).padStart(w,'0'); }
   function mmss(ms){ const t=Math.max(0,Math.ceil(ms/1000)); return Math.floor(t/60)+':'+pad(t%60,2); }
   function verdict(){ if (s.won) return 'ALL FIVE BOARDS WIRED';
+    if (s.stopped) return s.boards+(s.boards===1?' BOARD':' BOARDS')+' WIRED!';
     const r=s.results[s.results.length-1]; if (!r) return 'GAME OVER';
     return 'OUT OF TIME ON '+LEVELS[r.level].name; }
-  function showOver(){ window.FB_OUTRO = { won:s.won };
-    const card=document.getElementById('overCard'); card.classList.toggle('win', s.won);
+  function showOver(){ const good = s.won || !!s.stopped;   /* finishing by choice is a good ending, never a loss screen */
+    window.FB_OUTRO = { won:good };
+    const card=document.getElementById('overCard'); card.classList.toggle('win', good);
     document.getElementById('overTitle').textContent=verdict();
     document.getElementById('oScore').textContent=String(s.score);
     document.getElementById('oBoards').textContent=String(s.boards)+' of '+LEVELS.length;
@@ -1631,7 +1639,8 @@ if(!HEADLESS){
       ctx.font='600 10px '+F; ctx.fillText(r ? (r.cleared ? '+'+r.bonus+(r.perfect?' ★':'') : 'OUT OF TIME') : cur ? 'NOW' : (k+1)*BOARD_PTS+' + time', cx, y+16); }); }
   function drawClear(){ const r=s.results[s.results.length-1]; if (!r) return;
     const y0=RUN.h/2-130;
-    ctx.fillStyle='rgba(14,21,29,.95)'; rr(40,y0,RUN.w-80,250,18); ctx.fill();
+    const offer = canStop(s), H = offer ? 300 : 250;
+    ctx.fillStyle='rgba(14,21,29,.95)'; rr(40,y0,RUN.w-80,H,18); ctx.fill();
     ctx.textAlign='center'; ctx.textBaseline='alphabetic';
     ctx.fillStyle = r.cleared ? '#7be3a4' : '#ff8f8f'; ctx.font='34px '+PX;
     ctx.fillText(r.cleared ? (r.perfect ? 'PERFECT WIRING! ★' : LEVELS[r.level].name+' WIRED!') : 'OUT OF TIME', RUN.w/2, y0+60);
@@ -1639,7 +1648,13 @@ if(!HEADLESS){
     if (r.cleared) ctx.fillText('+'+(BOARD_PTS*(r.level+1))+' for the board'+(r.perfect?', +'+(PERFECT_PTS*(r.level+1))+' for one go per wire':'')+', +'+r.secs+' for time', RUN.w/2, y0+98);
     else ctx.fillText('The answer is shown faintly on the board', RUN.w/2, y0+98);
     ctx.fillStyle=C.muted; ctx.fillText(r.cleared ? (r.level<LEVELS.length-1 ? 'Next: '+LEVELS[r.level+1].name+' — a bigger board' : 'That was the last board!') : 'The run is over', RUN.w/2, y0+132);
-    ctx.fillStyle='#fff'; ctx.font='20px '+PX; ctx.fillText((r.cleared && r.level<LEVELS.length-1 ? 'NEXT BOARD IN ' : 'RESULTS IN ')+Math.ceil(Math.max(0,s.beatT)/1000)+'  ·  TAP TO GO ON', RUN.w/2, y0+200); }
+    if (offer){ const b=stopBtn(); ctx.fillStyle='#24384d'; rr(b.x,b.y,b.w,b.h,b.h/2); ctx.fill();
+      ctx.strokeStyle='#7be3a4'; ctx.lineWidth=2; rr(b.x,b.y,b.w,b.h,b.h/2); ctx.stroke();
+      ctx.fillStyle='#7be3a4'; ctx.font='22px '+PX; ctx.textBaseline='middle'; ctx.fillText('FINISH HERE', RUN.w/2, b.y+b.h/2+1);
+      ctx.textBaseline='alphabetic'; }
+    ctx.fillStyle='#fff'; ctx.font='20px '+PX; ctx.fillText((r.cleared && r.level<LEVELS.length-1 ? 'NEXT BOARD IN ' : 'RESULTS IN ')+Math.ceil(Math.max(0,s.beatT)/1000)+'  ·  TAP TO GO ON', RUN.w/2, y0+(offer?250:200)); }
+  /* the FINISH HERE key on the board-wired card, in game units (one place for drawing AND hit-testing) */
+  function stopBtn(){ const w=240, h=52, y0=RUN.h/2-130; return { x:(RUN.w-w)/2, y:y0+156, w, h }; }
   /* the message takes the line under the board — never over the squares */
   function drawMsg(){ const m=s.msg; ctx.font='600 15px '+F; const w=Math.min(RUN.w-24, ctx.measureText(m).width+28), x=(RUN.w-w)/2, y=RUN.boardBot+5;
     ctx.fillStyle='#24384d'; rr(x,y,w,30,15); ctx.fill(); ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(m, RUN.w/2, y+15, RUN.w-40); }
@@ -1664,7 +1679,10 @@ if(!HEADLESS){
       const step = Math.abs(dx)>=Math.abs(dy) ? h+Math.sign(dx) : h+Math.sign(dy)*s.n;
       const r=drag(s, step); if (r.joined) blip(760,0.08); if (!r.ok){ if (r.err) say(s, r.err, 1400); return; } } }
   function lift(){ if (s.drawing<0) return; const r=release(s); if (r.cleared) blip(880,0.35); }
-  cv.addEventListener('pointerdown', e=>{ e.preventDefault(); if (inBeatNow()){ next(s); return; }
+  cv.addEventListener('pointerdown', e=>{ e.preventDefault();
+    if (inBeatNow()){ const p=toGame(e), b=stopBtn();
+      if (canStop(s) && p.x>=b.x && p.x<=b.x+b.w && p.y>=b.y-6 && p.y<=b.y+b.h+6){ stop(s); blip(660,0.2); return; }
+      next(s); return; }
     if (!canAct()) return; const p=toGame(e), i=cellAt(p.x,p.y); if (i<0) return; ui.keys=false;
     const r=grab(s, i); if (r.ok){ ui.down=true; blip(520,0.04); try{ cv.setPointerCapture && cv.setPointerCapture(e.pointerId); }catch(_){} } else if (r.err) say(s, r.err, 1600); });
   cv.addEventListener('pointermove', e=>{ if (!ui.down || !canAct()) return; const p=toGame(e), i=cellAt(p.x,p.y); if (i>=0) towards(i); });
@@ -1675,6 +1693,7 @@ if(!HEADLESS){
     if(e.key==='Escape'){ if (rulesO.classList.contains('show')) closeRules(); return; }
     if(e.ctrlKey||e.metaKey||e.altKey) return;
     if ((e.key==='Enter'||e.key===' ') && inBeatNow()){ next(s); e.preventDefault(); return; }
+    if ((e.key==='f'||e.key==='F') && inBeatNow() && stop(s).ok){ blip(660,0.2); e.preventDefault(); return; }
     if(!canAct()) return;
     /* arrows move the cursor; Space picks up the wire under it, and while held the
        arrows draw it; Space again puts it down */
